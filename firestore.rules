@@ -1,0 +1,53 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isMember(familyId) {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/families/$(familyId)/members/$(request.auth.uid));
+    }
+    function isOwner(familyId) {
+      return isMember(familyId) &&
+        get(/databases/$(database)/documents/families/$(familyId)/members/$(request.auth.uid)).data.role == 'owner';
+    }
+
+    match /users/{uid} {
+      allow read, write: if signedIn() && request.auth.uid == uid;
+    }
+    match /families/{familyId} {
+      allow read: if isMember(familyId);
+      allow create: if signedIn() && request.resource.data.ownerUid == request.auth.uid;
+      allow update, delete: if isOwner(familyId);
+
+      match /members/{uid} {
+        allow read: if isMember(familyId);
+        allow create: if signedIn() && request.auth.uid == uid && (
+          get(/databases/$(database)/documents/families/$(familyId)).data.ownerUid == request.auth.uid ||
+          (
+            request.resource.data.inviteToken is string &&
+            exists(/databases/$(database)/documents/invitations/$(request.resource.data.inviteToken)) &&
+            get(/databases/$(database)/documents/invitations/$(request.resource.data.inviteToken)).data.familyId == familyId &&
+            get(/databases/$(database)/documents/invitations/$(request.resource.data.inviteToken)).data.expiresAt > request.time
+          )
+        );
+        allow update: if isOwner(familyId) || (signedIn() && request.auth.uid == uid && request.resource.data.role == resource.data.role && request.resource.data.inviteToken == resource.data.inviteToken);
+        allow delete: if isOwner(familyId) || (signedIn() && request.auth.uid == uid);
+      }
+      match /events/{eventId} {
+        allow read, create, update, delete: if isMember(familyId);
+      }
+    }
+    match /invitations/{token} {
+      allow get: if signedIn();
+      allow list: if false;
+      allow create: if signedIn() &&
+        request.resource.data.createdBy == request.auth.uid &&
+        request.resource.data.expiresAt > request.time &&
+        request.resource.data.expiresAt < request.time + duration.value(8, 'd') &&
+        isOwner(request.resource.data.familyId);
+      allow update, delete: if signedIn() &&
+        resource.data.createdBy == request.auth.uid &&
+        isOwner(resource.data.familyId);
+    }
+  }
+}
